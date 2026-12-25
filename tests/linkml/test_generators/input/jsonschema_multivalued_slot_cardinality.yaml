@@ -20,6 +20,24 @@ schema:
       minimum_cardinality: 3
       maximum_cardinality: 4
 
+    exact_list:
+      range: integer
+      multivalued: true
+      exact_cardinality: 3
+
+    exact_dict:
+      range: KeyedInt
+      multivalued: true
+      inlined: true
+      inlined_as_list: false
+      exact_cardinality: 1
+
+    exact_and_minimum_list:
+      range: integer
+      multivalued: true
+      minimum_cardinality: 1
+      exact_cardinality: 2
+
     id:
       range: string
       identifier: true
@@ -38,6 +56,9 @@ schema:
       slots:
         - int_list
         - int_dict
+        - exact_list
+        - exact_dict
+        - exact_and_minimum_list
 json_schema:
   properties:
     int_list:
@@ -46,6 +67,15 @@ json_schema:
     int_dict:
       minProperties: 3
       maxProperties: 4
+    exact_list:
+      minItems: 3
+      maxItems: 3
+    exact_dict:
+      minProperties: 1
+      maxProperties: 1
+    exact_and_minimum_list:
+      minItems: 1
+      maxItems: 2
 data_cases:
   - data:
       int_list: [1, 2]
@@ -94,4 +124,19 @@ data_cases:
           value: 4
         5:
           value: 5
+    error_message: Failed validating 'maxProperties'
+  - data:
+      exact_list: [1, 2, 3]
+  - data:
+      exact_list: [1, 2]
+    error_message: Failed validating 'minItems'
+  - data:
+      exact_list: [1, 2, 3, 4]
+    error_message: Failed validating 'maxItems'
+  - data:
+      exact_dict:
+        1:
+          value: 1
+        2:
+          value: 2
     error_message: Failed validating 'maxProperties'
