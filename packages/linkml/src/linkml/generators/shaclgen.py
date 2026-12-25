@@ -18,7 +18,13 @@ from linkml.generators.shacl.shacl_data_type import ShaclDataType
 from linkml.generators.shacl.shacl_ifabsent_processor import ShaclIfAbsentProcessor
 from linkml.utils.generator import Generator, shared_arguments
 from linkml.utils.language_tags import LanguageTagResolver
-from linkml_runtime.linkml_model.meta import ClassDefinition, ElementName, PresenceEnum
+from linkml_runtime.linkml_model.meta import (
+    AnonymousSlotExpression,
+    ClassDefinition,
+    ElementName,
+    PresenceEnum,
+    SlotDefinition,
+)
 from linkml_runtime.utils.formatutils import underscore
 from linkml_runtime.utils.rdf_canonicalize import canonicalize_rdf_graph
 from linkml_runtime.utils.rdf_terms import TermKind, type_term, value_term
@@ -351,51 +357,7 @@ class ShaclGenerator(Generator):
 
                     or_node = BNode()
                     prop_pv(SH["or"], or_node)
-                    range_list = []
-                    for any in s.any_of:
-                        r = any.range
-                        if r in all_classes:
-                            class_node = BNode()
-
-                            def cl_node_pv(p, v):
-                                if v is not None:
-                                    g.add((class_node, p, v))
-
-                            self._add_class(cl_node_pv, r)
-                            range_list.append(class_node)
-                        elif r in sv.all_types():
-                            t_node = BNode()
-
-                            def t_node_pv(p, v):
-                                if v is not None:
-                                    g.add((t_node, p, v))
-
-                            self._add_type(t_node_pv, r)
-                            range_list.append(t_node)
-                        elif r in sv.all_enums():
-                            en_node = BNode()
-
-                            def en_node_pv(p, v):
-                                if v is not None:
-                                    g.add((en_node, p, v))
-
-                            self._add_enum(g, en_node_pv, r)
-                            range_list.append(en_node)
-                        else:
-                            st_node = BNode()
-
-                            def st_node_pv(p, v):
-                                if v is not None:
-                                    g.add((st_node, p, v))
-
-                            add_simple_data_type(st_node_pv, r)
-                            range_list.append(st_node)
-                        # Propagate pattern constraint to the branch node.
-                        # A branch may combine range + pattern (e.g. range: string
-                        # with pattern: "^...") or specify pattern alone (no range).
-                        if any.pattern:
-                            g.add((range_list[-1], SH.pattern, Literal(any.pattern)))
-                    Collection(g, or_node, range_list)
+                    Collection(g, or_node, [self._boolean_member_node(g, member) for member in s.any_of])
                 else:
                     prop_pv_literal(SH.hasValue, s.equals_number)
                     r = s.range
@@ -407,7 +369,11 @@ class ShaclGenerator(Generator):
                                 f" require range 'string' and not '{r}'"
                             )
 
-                    if r in all_classes:
+                    if r == sv.schema.default_range and any(m.range for m in [*s.all_of, *s.exactly_one_of]):
+                        # The members state the range. The slot itself only inherited default_range,
+                        # which would contradict them.
+                        pass
+                    elif r in all_classes:
                         cls_def = sv.get_class(r)
                         is_any = cls_def and getattr(cls_def, "class_uri", None) == "linkml:Any"
                         self._add_class(prop_pv, r)
@@ -431,6 +397,8 @@ class ShaclGenerator(Generator):
                     if self.expand_subproperty_of and s.subproperty_of:
                         # Map subproperty_of to sh:in with slot descendants
                         self._add_subproperty_constraint(g, prop_pv, s)
+
+                self._add_boolean_members(g, prop_pv, s)
 
                 if s.pattern:
                     prop_pv(SH.pattern, Literal(s.pattern))
@@ -677,6 +645,65 @@ class ShaclGenerator(Generator):
             return sv.get_uri(slot, expand=True)
         pfx = sv.schema.default_prefix
         return sv.expand_curie(f"{pfx}:{underscore(slot_name)}")
+
+    def _boolean_member_node(self, g: Graph, member: AnonymousSlotExpression) -> BNode:
+        """Return a new shape for one member of a boolean slot expression such as ``any_of``.
+
+        The shape holds the ``range`` and ``pattern`` of the member. A member may set either or both.
+        """
+        sv = self.schemaview
+        node = BNode()
+
+        def node_pv(p, v):
+            if v is not None:
+                g.add((node, p, v))
+
+        r = member.range
+        if r in sv.all_classes():
+            self._add_class(node_pv, r)
+        elif r in sv.all_types():
+            self._add_type(node_pv, r)
+        elif r in sv.all_enums():
+            self._add_enum(g, node_pv, r)
+        else:
+            add_simple_data_type(node_pv, r)
+        if member.pattern:
+            node_pv(SH.pattern, Literal(member.pattern))
+        return node
+
+    def _add_boolean_members(self, g: Graph, func: Callable, slot: SlotDefinition) -> None:
+        """Map ``all_of``, ``exactly_one_of`` and ``none_of`` to ``sh:and``, ``sh:xone`` and ``sh:not``.
+
+        A member shape only holds a range and a pattern. A member with any other constraint gives a
+        shape that accepts too much. That is safe in ``sh:and``, but ``sh:xone`` and ``sh:not`` would
+        reject valid data, so those two are left out when a member is not fully represented.
+        """
+        if slot.all_of:
+            and_node = BNode()
+            func(SH["and"], and_node)
+            Collection(g, and_node, [self._boolean_member_node(g, member) for member in slot.all_of])
+
+        for name, members in (("exactly_one_of", slot.exactly_one_of), ("none_of", slot.none_of)):
+            if not members:
+                continue
+            if not all(self._is_fully_represented(member) for member in members):
+                logger.warning(f"Slot {slot.name}: {name} has constraints that are not supported in SHACL, skipping it")
+            elif name == "exactly_one_of":
+                xone_node = BNode()
+                func(SH.xone, xone_node)
+                Collection(g, xone_node, [self._boolean_member_node(g, member) for member in members])
+            else:
+                for member in members:
+                    func(SH["not"], self._boolean_member_node(g, member))
+
+    def _is_fully_represented(self, member: AnonymousSlotExpression) -> bool:
+        """Return True if ``_boolean_member_node`` covers every constraint of *member*."""
+        constraints = {k for k, v in vars(member).items() if v is not None and v != [] and v != {}}
+        if not constraints or not constraints <= {"range", "pattern"}:
+            return False
+        cls = self.schemaview.get_class(member.range) if member.range else None
+        # A range of linkml:Any adds no constraint, see _add_class
+        return "pattern" in constraints or not (cls and cls.class_uri == "linkml:Any")
 
     def _add_class(self, func: Callable, r: ElementName) -> None:
         """Add a class/shape constraint for range class *r*.

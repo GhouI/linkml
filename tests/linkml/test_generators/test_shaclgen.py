@@ -2972,3 +2972,55 @@ def test_any_of_with_pattern_pyshacl_end_to_end(input_path):
     for value in ('"x1"', '"za"'):
         ok, _ = conforms(f"{prefixes}\nex:t2 a ex:SlotPatternWithAnyOf ; ex:tag {value} .")
         assert not ok, f"tag {value} violates the slot pattern or matches no branch and must be rejected"
+
+
+@pytest.mark.parametrize(
+    "class_name,value,valid",
+    [
+        ("AllOf", "[ a ex:Named, ex:Aged ]", True),
+        ("AllOf", "[ a ex:Named ]", False),
+        ("AllOf", '"text"', False),
+        ("ExactlyOneOf", "1", True),
+        ("ExactlyOneOf", '"ax"', True),
+        ("ExactlyOneOf", '"xb"', True),
+        ("ExactlyOneOf", '"ab"', False),
+        ("ExactlyOneOf", '"x"', False),
+        ("NoneOf", '"x"', True),
+        ("NoneOf", '"ax"', False),
+        ("NoneOf", '"xb"', False),
+        ("NoneOf", "1", False),
+    ],
+)
+def test_all_of_exactly_one_of_none_of(input_path, class_name: str, value: str, valid: bool):
+    """``all_of``, ``exactly_one_of`` and ``none_of`` are enforced on the slot value.
+
+    Regression test for https://github.com/linkml/linkml/issues/2400
+    """
+    import pyshacl
+
+    data = f"""
+    @prefix ex: <https://w3id.org/linkml/examples/boolean_ranges/> .
+    [] a ex:{class_name} ; ex:value {value} .
+    """
+    shacl = ShaclGenerator(input_path("shaclgen/boolean_ranges.yaml"), mergeimports=True).serialize()
+    conforms, _, text = pyshacl.validate(
+        data_graph=data, shacl_graph=shacl, data_graph_format="turtle", shacl_graph_format="turtle"
+    )
+    assert conforms is valid, text
+
+
+def test_unsupported_boolean_members_are_skipped(input_path, caplog):
+    """A member that SHACL generation cannot represent does not make valid data invalid."""
+    import pyshacl
+
+    data = """
+    @prefix ex: <https://w3id.org/linkml/examples/boolean_ranges/> .
+    [] a ex:Unsupported ; ex:one 20 ; ex:none 3 .
+    """
+    shacl = ShaclGenerator(input_path("shaclgen/boolean_ranges.yaml"), mergeimports=True).serialize()
+    conforms, _, text = pyshacl.validate(
+        data_graph=data, shacl_graph=shacl, data_graph_format="turtle", shacl_graph_format="turtle"
+    )
+    assert conforms, text
+    assert "Slot one: exactly_one_of has constraints that are not supported in SHACL" in caplog.text
+    assert "Slot none: none_of has constraints that are not supported in SHACL" in caplog.text

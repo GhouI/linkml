@@ -1,0 +1,45 @@
+id: https://w3id.org/linkml/examples/boolean_ranges
+name: boolean_ranges
+prefixes:
+  linkml: https://w3id.org/linkml/
+  ex: https://w3id.org/linkml/examples/boolean_ranges/
+default_prefix: ex
+default_range: string
+imports:
+  - linkml:types
+
+classes:
+  Named: {}
+  Aged: {}
+  AllOf:
+    attributes:
+      value:
+        all_of:
+          - range: Named
+          - range: Aged
+  ExactlyOneOf:
+    attributes:
+      value:
+        exactly_one_of:
+          - range: integer
+          - range: string
+            pattern: "^a"
+          - range: string
+            pattern: "b$"
+  NoneOf:
+    attributes:
+      value:
+        none_of:
+          - pattern: "^a"
+          - pattern: "b$"
+  Unsupported:
+    attributes:
+      one:
+        range: integer
+        exactly_one_of:
+          - minimum_value: 10
+          - maximum_value: 5
+      none:
+        range: integer
+        none_of:
+          - minimum_value: 10
